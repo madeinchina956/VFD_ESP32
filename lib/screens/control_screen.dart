@@ -9,9 +9,7 @@ import '../widgets/speed_control.dart';
 
 class ControlScreen extends StatelessWidget {
   final Esp32Service service;
-
   final double requestedRpm;
-
   final bool controlsEnabled;
 
   final ValueChanged<double> onSpeedChanged;
@@ -23,12 +21,15 @@ class ControlScreen extends StatelessWidget {
   final VoidCallback onStart;
   final VoidCallback onStop;
 
+  // Current VFD status
   VfdStatus get status =>
       service.latestStatus ?? VfdStatus.initial();
 
+  // Enable controls only during an authorized session
   bool get _enabled =>
-      controlsEnabled && service.canUseDemoControls;
+      controlsEnabled && service.canUseMotorControls;
 
+  // Prevent setting changes during an active fault
   bool get _settingsEnabled =>
       _enabled && !status.faultActive;
 
@@ -45,11 +46,11 @@ class ControlScreen extends StatelessWidget {
     required this.onStop,
   });
 
+  // Rebuild the screen when the ESP32 service updates
   @override
   Widget build(BuildContext context) =>
       ListenableBuilder(
         listenable: service,
-
         builder: (context, _) {
           if (!service.hasMeasurements) {
             return SessionNotice(
@@ -62,35 +63,34 @@ class ControlScreen extends StatelessWidget {
         },
       );
 
+  // Motor control interface
   Widget _buildAuthorized(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
-
       children: [
         Text(
           'Motor Control',
           style: Theme.of(context)
               .textTheme
               .headlineSmall
-              ?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+              ?.copyWith(fontWeight: FontWeight.bold),
         ),
 
         const SizedBox(height: 6),
 
+        // Display current control mode
         Text(
-          _enabled
-              ? 'SIMULATION ONLY — adjust the demo command below.'
-              : 'Controls are disabled in the network demo. '
-                'Measurements are simulated and read-only.',
+          service.demoMode
+              ? 'SIMULATION ONLY — local demo controls.'
+              : 'ESP32 network demo — simulated motor operation.',
         ),
 
         const SizedBox(height: 16),
 
+        // Commanded motor speed
         SpeedControl(
           rpm: requestedRpm,
-          maximumRpm: 3000,
+          maximumRpm: 3600,
           enabled: _settingsEnabled,
           onChanged: onSpeedChanged,
           onChangeEnd: onSpeedSubmitted,
@@ -106,6 +106,7 @@ class ControlScreen extends StatelessWidget {
 
         const SizedBox(height: 16),
 
+        // Motor Start and Stop controls
         MotorControls(
           running: status.running,
           enabled: _enabled,
@@ -117,17 +118,13 @@ class ControlScreen extends StatelessWidget {
     );
   }
 
-  // Direction selector
-
+  // Forward and reverse direction selector
   Widget _buildDirectionControl() {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
-
         child: Column(
-          crossAxisAlignment:
-              CrossAxisAlignment.stretch,
-
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
               'Direction',
@@ -144,13 +141,9 @@ class ControlScreen extends StatelessWidget {
                 Expanded(
                   child: ChoiceChip(
                     label: const Text('Forward'),
-
-                    selected:
-                        status.direction == 'forward',
-
+                    selected: status.direction == 'forward',
                     onSelected: _settingsEnabled
-                        ? (_) =>
-                            onDirectionChanged('forward')
+                        ? (_) => onDirectionChanged('forward')
                         : null,
                   ),
                 ),
@@ -160,13 +153,9 @@ class ControlScreen extends StatelessWidget {
                 Expanded(
                   child: ChoiceChip(
                     label: const Text('Reverse'),
-
-                    selected:
-                        status.direction == 'reverse',
-
+                    selected: status.direction == 'reverse',
                     onSelected: _settingsEnabled
-                        ? (_) =>
-                            onDirectionChanged('reverse')
+                        ? (_) => onDirectionChanged('reverse')
                         : null,
                   ),
                 ),
@@ -179,16 +168,12 @@ class ControlScreen extends StatelessWidget {
   }
 
   // Operating mode selector
-
   Widget _buildModeControl() {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
-
         child: Column(
-          crossAxisAlignment:
-              CrossAxisAlignment.start,
-
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
               'Operating Mode',
@@ -203,11 +188,10 @@ class ControlScreen extends StatelessWidget {
             DropdownButtonFormField<String>(
               key: ValueKey(status.operatingMode),
 
-              initialValue:
-                  const ['speed', 'manual']
-                          .contains(status.operatingMode)
-                      ? status.operatingMode
-                      : null,
+              initialValue: const ['speed', 'manual']
+                      .contains(status.operatingMode)
+                  ? status.operatingMode
+                  : null,
 
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
@@ -225,7 +209,10 @@ class ControlScreen extends StatelessWidget {
                 ),
               ],
 
-              onChanged: _settingsEnabled
+              // Operating mode is simulation-only
+              // until its HTTP endpoint is implemented
+              onChanged: _settingsEnabled &&
+                      service.canUseDemoControls
                   ? (value) {
                       if (value != null) {
                         onModeChanged(value);

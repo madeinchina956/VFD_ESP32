@@ -5,9 +5,7 @@ import '../services/session_access.dart';
 
 class SettingsScreen extends StatelessWidget {
   final Esp32Service service;
-
   final String controllerAddress;
-
   final bool demoMode;
 
   const SettingsScreen({
@@ -17,51 +15,42 @@ class SettingsScreen extends StatelessWidget {
     required this.demoMode,
   });
 
+  // Rebuild when the ESP32 service changes
   @override
   Widget build(BuildContext context) =>
       ListenableBuilder(
         listenable: service,
-        builder: (context, _) =>
-            _buildSettings(context),
+        builder: (context, _) => _buildSettings(context),
       );
 
   Widget _buildSettings(BuildContext context) {
+    final connected =
+        service.access != SessionAccess.disconnected;
+
     return ListView(
       padding: const EdgeInsets.all(16),
-
       children: [
         Text(
           'Settings',
           style: Theme.of(context)
               .textTheme
               .headlineSmall
-              ?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+              ?.copyWith(fontWeight: FontWeight.bold),
         ),
 
         const SizedBox(height: 16),
 
         // Connection information
-
         Card(
           child: Column(
             children: [
               ListTile(
                 leading: Icon(
-                  service.access !=
-                          SessionAccess.disconnected
-                      ? Icons.wifi
-                      : Icons.wifi_off,
+                  connected ? Icons.wifi : Icons.wifi_off,
                 ),
-
-                title: const Text(
-                  'Connection Status',
-                ),
-
+                title: const Text('Connection Status'),
                 trailing: Text(
-                  service.access !=
-                          SessionAccess.disconnected
+                  connected
                       ? 'Controller reachable'
                       : 'Unavailable',
                 ),
@@ -71,27 +60,17 @@ class SettingsScreen extends StatelessWidget {
 
               ListTile(
                 leading: const Icon(Icons.router),
-
-                title: const Text(
-                  'Controller Address',
-                ),
-
+                title: const Text('Controller Address'),
                 trailing: Text(controllerAddress),
               ),
 
               const Divider(height: 1),
 
               ListTile(
-                leading: const Icon(
-                  Icons.developer_mode,
-                ),
-
-                title: const Text(
-                  'Application Mode',
-                ),
-
+                leading: const Icon(Icons.developer_mode),
+                title: const Text('Application Mode'),
                 trailing: Text(
-                  demoMode ? 'Local Demo' : 'Network demo',
+                  demoMode ? 'Local Demo' : 'Network Demo',
                 ),
               ),
             ],
@@ -100,26 +79,21 @@ class SettingsScreen extends StatelessWidget {
 
         const SizedBox(height: 16),
 
-        // WIRELESS SESSION ACCESS
-
+        // Wireless session management
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
-
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.stretch,
-
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Wireless access',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleLarge,
+                  'Wireless Access',
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
 
                 const SizedBox(height: 8),
 
+                // Current session status
                 Text(service.access.label),
 
                 if (service.message != null)
@@ -127,8 +101,7 @@ class SettingsScreen extends StatelessWidget {
 
                 const SizedBox(height: 8),
 
-                // Simulated local selector.
-
+                // Standalone simulation mode
                 if (service.demoMode) ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -156,50 +129,45 @@ class SettingsScreen extends StatelessWidget {
                     'the physical VFD.',
                   ),
                 ] else
+
+                  // ESP32 network mode
                   const Text(
                     'Select LOCAL or REMOTE on the ESP32 TFT. '
-                    'Network demo: authorized simulated measurements '
-                    'only. Motor commands are disabled.',
+                    'Authorized remote sessions can send Start, '
+                    'Stop, speed, and direction commands. '
+                    'Motor operation and measurements remain '
+                    'simulated until dsPIC integration.',
                   ),
 
                 const SizedBox(height: 12),
 
-                // REQUEST ACCESS
-
+                // Request exclusive wireless access
                 FilledButton.icon(
                   onPressed: !service.working &&
-                          service.access ==
-                              SessionAccess.available
+                          service.access == SessionAccess.available
                       ? () async {
                           await service.requestAccess();
                         }
                       : null,
 
                   icon: const Icon(Icons.vpn_key),
-
-                  label: const Text(
-                    'REQUEST ACCESS',
-                  ),
+                  label: const Text('REQUEST ACCESS'),
                 ),
 
-                // RELEASE ACCESS
-
+                // Release wireless access
                 OutlinedButton.icon(
                   onPressed: !service.working &&
-                          service.access ==
-                              SessionAccess.authorized
+                          service.access == SessionAccess.authorized
                       ? () async {
                           await service.releaseAccess();
                         }
                       : null,
 
                   icon: const Icon(Icons.logout),
-
-                  label: const Text(
-                    'RELEASE ACCESS',
-                  ),
+                  label: const Text('RELEASE ACCESS'),
                 ),
 
+                // Indicates session request in progress
                 if (service.working)
                   const LinearProgressIndicator(),
               ],
@@ -210,15 +178,12 @@ class SettingsScreen extends StatelessWidget {
         const SizedBox(height: 16),
 
         // Firmware and application information
-
         const Card(
           child: Column(
             children: [
               ListTile(
                 leading: Icon(Icons.memory),
-
                 title: Text('Firmware Version'),
-
                 trailing: Text('TBD'),
               ),
 
@@ -226,9 +191,7 @@ class SettingsScreen extends StatelessWidget {
 
               ListTile(
                 leading: Icon(Icons.phone_android),
-
                 title: Text('Application Version'),
-
                 trailing: Text('0.1.0'),
               ),
             ],
@@ -238,16 +201,11 @@ class SettingsScreen extends StatelessWidget {
         const SizedBox(height: 16),
 
         // Capstone project information
-
         const Card(
           child: ListTile(
             leading: Icon(Icons.info_outline),
-
             title: Text('VFD Controller'),
-
-            subtitle: Text(
-              'ECEN Capstone Group 71',
-            ),
+            subtitle: Text('ECEN Capstone Group 71'),
           ),
         ),
       ],
