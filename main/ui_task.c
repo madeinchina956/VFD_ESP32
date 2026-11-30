@@ -16,7 +16,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-
+#include "freertos/semphr.h"
 
 #define HOME_ITEMS      4
 #define CONTROL_ITEMS   3
@@ -26,18 +26,139 @@
 #define RPM_MAX         3600
 #define RPM_STEP        50
 
-
-// UI state
+// UI navigation state
 static vfd_screen_t current_screen = VFD_SCREEN_HOME;
 
 static int home_selection = 0;
 static int control_selection = 0;
 static int settings_selection = 0;
 
-static int commanded_rpm = 0;
-static bool forward = true;
-static bool running = false;
 static bool editing_speed = false;
+
+// Shared simulated motor state
+static ui_motor_state_t motor = {
+    .commanded_rpm = 0,
+    .forward = true,
+    .running = false
+};
+
+// Protects motor state between FreeRTOS tasks
+static SemaphoreHandle_t state_mutex = NULL;
+
+// Requests a TFT update after a remote command
+static bool remote_update_pending = false;
+
+
+// Limit speed to the supported range
+static int clamp_rpm(int rpm)
+{
+    if (rpm > RPM_MAX)
+        return RPM_MAX;
+
+    if (rpm < RPM_MIN)
+        return RPM_MIN;
+
+    return rpm;
+}
+
+
+// Obtain a synchronized copy of the motor state
+static ui_motor_state_t get_motor_state(void)
+{
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    ui_motor_state_t snapshot = motor;
+
+    xSemaphoreGive(state_mutex);
+
+    return snapshot;
+}
+
+
+// Process authenticated HTTP requests
+session_state_t ui_remote_request(
+    char token[SESSION_TOKEN_SIZE],
+    ui_remote_command_t command,
+    int value,
+    ui_motor_state_t *snapshot)
+{
+    if (state_mutex == NULL)
+        return SESSION_AVAILABLE;
+
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    // Verify session ownership before modifying state
+    session_state_t state = session_verify(
+        token,
+        command == UI_REMOTE_RELEASE
+    );
+
+    if (state == SESSION_AUTHORIZED)
+    {
+        switch (command)
+        {
+            case UI_REMOTE_START:
+                motor.running = true;
+                break;
+
+            case UI_REMOTE_STOP:
+            case UI_REMOTE_RELEASE:
+                motor.running = false;
+                break;
+
+            case UI_REMOTE_SPEED:
+                motor.commanded_rpm = clamp_rpm(value);
+                break;
+
+            case UI_REMOTE_DIRECTION:
+                motor.forward = (value != 0);
+                break;
+
+            case UI_REMOTE_READ:
+                break;
+        }
+
+        // Only request redraws when state changes
+        if (command != UI_REMOTE_READ)
+            remote_update_pending = true;
+
+        if (snapshot != NULL)
+            *snapshot = motor;
+    }
+
+    xSemaphoreGive(state_mutex);
+
+    // Log accepted remote commands
+    if (state == SESSION_AUTHORIZED)
+    {
+        switch (command)
+        {
+            case UI_REMOTE_START:
+                printf("REMOTE: START\n");
+                break;
+
+            case UI_REMOTE_STOP:
+                printf("REMOTE: STOP\n");
+                break;
+
+            case UI_REMOTE_SPEED:
+                printf("REMOTE: Speed = %d RPM\n", value);
+                break;
+
+            case UI_REMOTE_DIRECTION:
+                printf(
+                    "REMOTE: Direction = %s\n",
+                    value ? "FORWARD" : "REVERSE"
+                );
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    return state;
+}
 
 
 // Wrap menu selection
@@ -56,11 +177,13 @@ static int wrap_selection(int value, int total)
 // Draw Control screen
 static void draw_control(void)
 {
+    ui_motor_state_t state = get_motor_state();
+
     ui_control_draw(
         control_selection,
-        commanded_rpm,
-        forward,
-        running,
+        state.commanded_rpm,
+        state.forward,
+        state.running,
         editing_speed
     );
 }
@@ -112,11 +235,10 @@ static void rotate_home(int direction)
 {
     int old_item = home_selection;
 
-    home_selection =
-        wrap_selection(
-            home_selection + direction,
-            HOME_ITEMS
-        );
+    home_selection = wrap_selection(
+        home_selection + direction,
+        HOME_ITEMS
+    );
 
     ui_home_update_selection(
         old_item,
@@ -128,48 +250,56 @@ static void rotate_home(int direction)
 // Rotate Control menu
 static void rotate_control(int direction)
 {
-    // Change RPM only in LOCAL mode
-    if (editing_speed &&
-        control_selection == 0 &&
-        control_source_local_allowed())
+    // Adjust speed only in LOCAL mode
+    if (editing_speed && control_selection == 0)
     {
-        commanded_rpm += direction * RPM_STEP;
+        xSemaphoreTake(state_mutex, portMAX_DELAY);
 
-        if (commanded_rpm > RPM_MAX)
-            commanded_rpm = RPM_MAX;
+        bool local = control_source_local_allowed();
 
-        if (commanded_rpm < RPM_MIN)
-            commanded_rpm = RPM_MIN;
+        if (local)
+        {
+            motor.commanded_rpm = clamp_rpm(
+                motor.commanded_rpm + direction * RPM_STEP
+            );
+        }
 
-        ui_control_update_item(
-            0,
-            true,
-            commanded_rpm,
-            forward,
-            running,
-            editing_speed
-        );
+        ui_motor_state_t state = motor;
 
-        return;
+        xSemaphoreGive(state_mutex);
+
+        if (local)
+        {
+            ui_control_update_item(
+                0,
+                true,
+                state.commanded_rpm,
+                state.forward,
+                state.running,
+                editing_speed
+            );
+
+            return;
+        }
     }
-
 
     editing_speed = false;
 
     int old_item = control_selection;
 
-    control_selection =
-        wrap_selection(
-            control_selection + direction,
-            CONTROL_ITEMS
-        );
+    control_selection = wrap_selection(
+        control_selection + direction,
+        CONTROL_ITEMS
+    );
+
+    ui_motor_state_t state = get_motor_state();
 
     ui_control_update_selection(
         old_item,
         control_selection,
-        commanded_rpm,
-        forward,
-        running,
+        state.commanded_rpm,
+        state.forward,
+        state.running,
         editing_speed
     );
 }
@@ -178,55 +308,49 @@ static void rotate_control(int direction)
 // Press encoder on Control screen
 static void press_control(void)
 {
+    // Back
+    if (control_selection == 2)
+    {
+        return_home();
+        return;
+    }
+
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    // Local control is disabled in REMOTE mode
+    if (!control_source_local_allowed())
+    {
+        xSemaphoreGive(state_mutex);
+
+        printf("Control disabled in REMOTE mode\n");
+        return;
+    }
+
     switch (control_selection)
     {
         // Speed
         case 0:
-            if (!control_source_local_allowed())
-            {
-                printf("Speed disabled in REMOTE mode\n");
-                return;
-            }
-
             editing_speed = !editing_speed;
-
-            ui_control_update_item(
-                0,
-                true,
-                commanded_rpm,
-                forward,
-                running,
-                editing_speed
-            );
             break;
-
 
         // Direction
         case 1:
-            if (!control_source_local_allowed())
-            {
-                printf("Direction disabled in REMOTE mode\n");
-                return;
-            }
-
-            forward = !forward;
-
-            ui_control_update_item(
-                1,
-                true,
-                commanded_rpm,
-                forward,
-                running,
-                editing_speed
-            );
-            break;
-
-
-        // Back
-        case 2:
-            return_home();
+            motor.forward = !motor.forward;
             break;
     }
+
+    ui_motor_state_t state = motor;
+
+    xSemaphoreGive(state_mutex);
+
+    ui_control_update_item(
+        control_selection,
+        true,
+        state.commanded_rpm,
+        state.forward,
+        state.running,
+        editing_speed
+    );
 }
 
 
@@ -235,11 +359,10 @@ static void rotate_settings(int direction)
 {
     int old_item = settings_selection;
 
-    settings_selection =
-        wrap_selection(
-            settings_selection + direction,
-            SETTINGS_ITEMS
-        );
+    settings_selection = wrap_selection(
+        settings_selection + direction,
+        SETTINGS_ITEMS
+    );
 
     ui_settings_update_selection(
         old_item,
@@ -251,82 +374,111 @@ static void rotate_settings(int direction)
 // Press encoder on Settings screen
 static void press_settings(void)
 {
-    // Control Source
-    if (settings_selection == 0)
-    {
-        if (control_source_local_allowed())
-        {
-            control_source_set(
-                CONTROL_SOURCE_REMOTE
-            );
-
-            editing_speed = false;
-
-            printf("Control source: REMOTE\n");
-        }
-        else
-        {
-            control_source_set(
-                CONTROL_SOURCE_LOCAL
-            );
-
-            printf("Control source: LOCAL\n");
-        }
-
-        ui_settings_update_source(true);
-    }
-
-    // Back
-    else
+    if (settings_selection != 0)
     {
         return_home();
+        return;
     }
+
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    // Stop the simulation when transferring control
+    motor.running = false;
+    editing_speed = false;
+
+    if (control_source_local_allowed())
+    {
+        control_source_set(CONTROL_SOURCE_REMOTE);
+        printf("Control source: REMOTE\n");
+    }
+    else
+    {
+        control_source_set(CONTROL_SOURCE_LOCAL);
+        printf("Control source: LOCAL\n");
+    }
+
+    xSemaphoreGive(state_mutex);
+
+    ui_settings_update_source(true);
 }
 
 
-// Check physical START / STOP buttons
+// Check physical START and STOP buttons
 static void check_motor_buttons(void)
 {
     bool start_pressed = start_button_pressed();
     bool stop_pressed = stop_button_pressed();
 
+    if (!start_pressed && !stop_pressed)
+        return;
 
-    // STOP always works and has priority
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    // Physical STOP always has priority
     if (stop_pressed)
     {
-        printf("STOP button pressed\n");
+        motor.running = false;
 
-        // Temporary until dsPIC UART is implemented
-        running = false;
+        printf("STOP button pressed\n");
     }
 
-    // START only works in LOCAL mode
+    // Physical START is only available in LOCAL mode
     else if (start_pressed)
     {
         if (!control_source_local_allowed())
         {
+            xSemaphoreGive(state_mutex);
+
             printf("START disabled in REMOTE mode\n");
             return;
         }
 
+        motor.running = true;
+
         printf("START button pressed\n");
-
-        // Temporary until dsPIC UART is implemented
-        running = true;
     }
 
-    else
-    {
-        return;
-    }
+    bool running = motor.running;
 
+    xSemaphoreGive(state_mutex);
 
-      // Refresh status if Control screen is open
+    // Update TFT running status
     if (current_screen == VFD_SCREEN_CONTROL)
     {
         ui_control_update_status(running);
     }
-} // End of check_motor_buttons()
+}
+
+
+// Check remote state changes and expired sessions
+static void check_remote_updates(void)
+{
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+
+    // Stop simulated operation if remote ownership expires
+    if (!control_source_local_allowed() &&
+        motor.running &&
+        session_get_state() != SESSION_BUSY)
+    {
+        motor.running = false;
+        remote_update_pending = true;
+    }
+
+    bool redraw = remote_update_pending;
+
+    remote_update_pending = false;
+
+    xSemaphoreGive(state_mutex);
+
+    // Only the UI task writes to the TFT
+    if (redraw &&
+        current_screen == VFD_SCREEN_CONTROL)
+    {
+        editing_speed = false;
+
+        draw_control();
+    }
+}
 
 
 // Handle encoder rotation
@@ -352,7 +504,7 @@ static void handle_rotation(int direction)
 }
 
 
-// Handle encoder press
+// Handle encoder push button
 static void handle_encoder_press(void)
 {
     switch (current_screen)
@@ -401,7 +553,7 @@ static void ui_task(void *arg)
                 ? encoder_change
                 : -encoder_change;
 
-            // Process all detected encoder steps
+            // Process detected encoder steps
             for (int i = 0; i < steps; i++)
             {
                 handle_rotation(direction);
@@ -416,23 +568,39 @@ static void ui_task(void *arg)
             handle_encoder_press();
         }
 
-        // Physical START / STOP
+        // Physical motor controls
         check_motor_buttons();
 
-        // Faster UI polling
+        // Refresh state after remote commands
+        check_remote_updates();
+
         vTaskDelay(1);
     }
 }
 
-// Start UI task
+
+// Initialize shared state and start UI task
 void ui_task_start(void)
 {
-    xTaskCreate(
-        ui_task,
-        "ui_task",
-        4096,
-        NULL,
-        5,
-        NULL
-    );
+    if (state_mutex != NULL)
+        return;
+
+    state_mutex = xSemaphoreCreateMutex();
+
+    if (state_mutex == NULL)
+    {
+        printf("Failed to create motor state mutex\n");
+        return;
+    }
+
+    if (xTaskCreate(
+            ui_task,
+            "ui_task",
+            4096,
+            NULL,
+            5,
+            NULL) != pdPASS)
+    {
+        printf("Failed to create UI task\n");
+    }
 }
